@@ -1,0 +1,509 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mahred99@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminMarker(data, uid) {
+      return data.keys().hasAll(['uid', 'name', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudentProfile(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'track', 'activated', 'activationCode',
+          'overallScore', 'completedLessonsCount', 'completedUnitsCount',
+          'currentLevel', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'track', 'activated', 'activationCode',
+          'overallScore', 'completedLessonsCount', 'completedUnitsCount',
+          'currentLevel', 'lastActiveLessonId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == studentId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.track in ['arabic', 'languages', 'unset'] &&
+        data.activated is bool &&
+        data.activationCode is string && data.activationCode.size() >= 6 && data.activationCode.size() <= 24 &&
+        data.activationCode.matches('^[A-Z0-9\\-]+$') &&
+        data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100 &&
+        data.completedLessonsCount is number && data.completedLessonsCount >= 0 && data.completedLessonsCount <= 500 &&
+        data.completedUnitsCount is number && data.completedUnitsCount >= 0 && data.completedUnitsCount <= 100 &&
+        data.currentLevel in ['Beginner', 'Intermediate', 'Advanced', 'Master'] &&
+        (!data.keys().hasAny(['lastActiveLessonId']) || (data.lastActiveLessonId is string && data.lastActiveLessonId.size() <= 80)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentPii(data, studentId) {
+      return data.keys().hasAll(['uid', 'phone', 'phoneVerified', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'phone', 'email', 'phoneVerified', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == studentId &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 20 &&
+        (!data.keys().hasAny(['email']) || (data.email is string && data.email.size() <= 120)) &&
+        data.phoneVerified is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProgress(data, studentId) {
+      return data.keys().hasAll([
+          'studentId', 'itemType', 'itemId', 'track', 'termId', 'unitId',
+          'score', 'passed', 'totalQuestions', 'correctCount', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentId', 'itemType', 'itemId', 'track', 'termId', 'unitId',
+          'score', 'passed', 'totalQuestions', 'correctCount',
+          'chooseScore', 'essayScore', 'situationScore', 'termScore', 'updatedAt'
+        ]) &&
+        isValidId(data.studentId) &&
+        data.studentId == studentId &&
+        data.itemType in ['lesson_study', 'lesson_exercise', 'unit_bank'] &&
+        isValidId(data.itemId) &&
+        data.track in ['arabic', 'languages'] &&
+        data.termId in ['term1', 'term2'] &&
+        isValidId(data.unitId) &&
+        data.score is number && data.score >= 0 && data.score <= 100 &&
+        data.passed is bool &&
+        data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 500 &&
+        data.correctCount is number && data.correctCount >= 0 && data.correctCount <= data.totalQuestions &&
+        (!data.keys().hasAny(['chooseScore']) || (data.chooseScore is number && data.chooseScore >= 0 && data.chooseScore <= 100)) &&
+        (!data.keys().hasAny(['essayScore']) || (data.essayScore is number && data.essayScore >= 0 && data.essayScore <= 100)) &&
+        (!data.keys().hasAny(['situationScore']) || (data.situationScore is number && data.situationScore >= 0 && data.situationScore <= 100)) &&
+        (!data.keys().hasAny(['termScore']) || (data.termScore is number && data.termScore >= 0 && data.termScore <= 100)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidActivationCode(data, codeId) {
+      return data.keys().hasAll([
+          'code', 'trackHint', 'maxUses', 'usedCount', 'active',
+          'redeemedBy', 'redeemedByName', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'note', 'trackHint', 'maxUses', 'usedCount', 'active',
+          'redeemedBy', 'redeemedByName', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code.size() >= 6 && data.code.size() <= 24 &&
+        data.code.matches('^[A-Z0-9\\-]+$') &&
+        data.code == codeId &&
+        (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 100)) &&
+        data.trackHint in ['any', 'arabic', 'languages'] &&
+        data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 500 &&
+        data.usedCount is number && data.usedCount >= 0 && data.usedCount <= data.maxUses &&
+        data.active is bool &&
+        data.redeemedBy is string && data.redeemedBy.size() <= 128 &&
+        data.redeemedByName is string && data.redeemedByName.size() <= 80 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculumItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'track', 'termId', 'unitId', 'itemKind', 'title',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'track', 'termId', 'unitId', 'lessonId', 'itemKind',
+          'title', 'subtitle', 'questionText', 'answerText', 'explanation',
+          'questionCategory', 'options', 'correctIndex', 'keywords',
+          'difficulty', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == itemId &&
+        data.track in ['arabic', 'languages'] &&
+        data.termId in ['term1', 'term2'] &&
+        isValidId(data.unitId) &&
+        (!data.keys().hasAny(['lessonId']) || (data.lessonId is string && data.lessonId.size() <= 80)) &&
+        data.itemKind in ['rename_meta', 'custom_lesson', 'custom_qa', 'custom_question'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        (!data.keys().hasAny(['subtitle']) || (data.subtitle is string && data.subtitle.size() <= 300)) &&
+        (!data.keys().hasAny(['questionText']) || (data.questionText is string && data.questionText.size() <= 600)) &&
+        (!data.keys().hasAny(['answerText']) || (data.answerText is string && data.answerText.size() <= 1000)) &&
+        (!data.keys().hasAny(['explanation']) || (data.explanation is string && data.explanation.size() <= 800)) &&
+        (!data.keys().hasAny(['questionCategory']) || data.questionCategory in ['choose', 'essay', 'situation', 'term', 'none']) &&
+        (!data.keys().hasAny(['options']) || (data.options is list && data.options.size() <= 6 && (data.options.size() == 0 || data.options[0] is string))) &&
+        (!data.keys().hasAny(['correctIndex']) || (data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex <= 5)) &&
+        (!data.keys().hasAny(['keywords']) || (data.keywords is list && data.keywords.size() <= 10 && (data.keywords.size() == 0 || data.keywords[0] is string))) &&
+        (!data.keys().hasAny(['difficulty']) || data.difficulty in ['medium', 'hard']) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUploadedMaterial(data, materialId) {
+      return data.keys().hasAll([
+          'id', 'title', 'track', 'termId', 'unitId', 'materialType',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'track', 'termId', 'unitId', 'lessonId',
+          'materialType', 'fileName', 'contentBody', 'resourceUrl',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == materialId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 500)) &&
+        data.track in ['arabic', 'languages'] &&
+        data.termId in ['term1', 'term2'] &&
+        isValidId(data.unitId) &&
+        (!data.keys().hasAny(['lessonId']) || (data.lessonId is string && data.lessonId.size() <= 80)) &&
+        data.materialType in ['study_notes', 'worksheet', 'summary_sheet', 'external_link'] &&
+        (!data.keys().hasAny(['fileName']) || (data.fileName is string && data.fileName.size() <= 150)) &&
+        (!data.keys().hasAny(['contentBody']) || (data.contentBody is string && data.contentBody.size() <= 100000)) &&
+        (!data.keys().hasAny(['resourceUrl']) || (
+          data.resourceUrl is string &&
+          (data.resourceUrl == '' || (data.resourceUrl.size() <= 500 && data.resourceUrl.matches('^https?://.*')))
+        )) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInstapayConfig(data, settingId) {
+      return data.keys().hasAll([
+          'id', 'instapayNumber', 'accountHolder', 'termFeeEgp', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'instapayNumber', 'instapayHandle', 'accountHolder',
+          'termFeeEgp', 'instructionsAr', 'instructionsEn', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.id == settingId &&
+        data.id == 'instapay' &&
+        data.instapayNumber is string && data.instapayNumber.size() >= 6 && data.instapayNumber.size() <= 20 &&
+        data.instapayNumber.matches('^[0-9+\\-\\s]{6,20}$') &&
+        (!data.keys().hasAny(['instapayHandle']) || (data.instapayHandle is string && data.instapayHandle.size() <= 80)) &&
+        data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 80 &&
+        data.termFeeEgp is number && data.termFeeEgp >= 0 && data.termFeeEgp <= 100000 &&
+        (!data.keys().hasAny(['instructionsAr']) || (data.instructionsAr is string && data.instructionsAr.size() <= 500)) &&
+        (!data.keys().hasAny(['instructionsEn']) || (data.instructionsEn is string && data.instructionsEn.size() <= 500)) &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data, requestId) {
+      return data.keys().hasAll([
+          'uid', 'studentName', 'studentPhone', 'studentEmail', 'track', 'plan',
+          'amountEgp', 'senderInstaPay', 'referenceNumber', 'recipientNumber',
+          'status', 'assignedCode', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'studentName', 'studentPhone', 'studentEmail', 'track', 'plan',
+          'amountEgp', 'senderInstaPay', 'referenceNumber', 'recipientNumber',
+          'status', 'assignedCode', 'reviewedBy', 'reviewerNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == requestId &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        data.studentPhone is string && data.studentPhone.size() >= 6 && data.studentPhone.size() <= 20 &&
+        data.studentEmail is string && data.studentEmail.size() <= 120 &&
+        data.track in ['arabic', 'languages'] &&
+        data.plan in ['term1', 'term2', 'full_year'] &&
+        data.amountEgp is number && data.amountEgp >= 1 && data.amountEgp <= 100000 &&
+        data.senderInstaPay is string && data.senderInstaPay.size() >= 2 && data.senderInstaPay.size() <= 80 &&
+        data.referenceNumber is string && data.referenceNumber.size() >= 3 && data.referenceNumber.size() <= 80 &&
+        data.recipientNumber is string && data.recipientNumber.size() >= 6 && data.recipientNumber.size() <= 20 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.assignedCode is string && data.assignedCode.size() <= 24 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        (!data.keys().hasAny(['reviewerNote']) || (data.reviewerNote is string && data.reviewerNote.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Admins
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() &&
+        isValidAdminMarker(incoming(), userId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. Students
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isOwner(studentId) || isAdmin());
+      allow list: if isAdmin() || (isVerified() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(studentId) &&
+        isValidStudentProfile(incoming(), studentId) &&
+        incoming().activated == true &&
+        incoming().overallScore == 0 &&
+        incoming().completedLessonsCount == 0 &&
+        incoming().completedUnitsCount == 0 &&
+        incoming().currentLevel == 'Beginner' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (
+            isOwner(studentId) &&
+            exists(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)) &&
+            get(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.active == true &&
+            get(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.usedCount < get(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.maxUses &&
+            getAfter(/databases/$(database)/documents/activation_codes/$(incoming().activationCode)).data.redeemedBy == request.auth.uid
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isValidId(studentId) &&
+        isValidStudentProfile(incoming(), studentId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(studentId) &&
+            incoming().activated == existing().activated &&
+            incoming().activationCode == existing().activationCode &&
+            (
+              // Action: Select Track
+              incoming().diff(existing()).affectedKeys().hasOnly(['track', 'updatedAt']) ||
+              // Action: Update Academic Progress Summary
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'overallScore', 'completedLessonsCount', 'completedUnitsCount',
+                'currentLevel', 'lastActiveLessonId', 'updatedAt'
+              ])
+            )
+          )
+        );
+
+      allow delete: if isValidId(studentId) && isAdmin();
+
+      // 2a. Student Private PII (Strict Isolation)
+      match /private/pii {
+        allow get: if isValidId(studentId) && (isOwner(studentId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(studentId) &&
+          (isOwner(studentId) || isAdmin()) &&
+          isValidStudentPii(incoming(), studentId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/students/$(studentId));
+        allow update: if isValidId(studentId) &&
+          isValidStudentPii(incoming(), studentId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(studentId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'phoneVerified', 'updatedAt']);
+        allow delete: if isValidId(studentId) && isAdmin();
+      }
+
+      // 2b. Student Lesson & Unit Progress (Master Gate on /students/{studentId})
+      match /progress/{progressId} {
+        allow get: if isValidId(studentId) && isValidId(progressId) && (isOwner(studentId) || isAdmin());
+        allow list: if isValidId(studentId) && (
+          isAdmin() ||
+          (isVerified() && existing().studentId == request.auth.uid)
+        );
+        allow create: if isValidId(studentId) && isValidId(progressId) &&
+          isOwner(studentId) &&
+          isValidStudentProgress(incoming(), studentId) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/students/$(studentId));
+        allow update: if isValidId(studentId) && isValidId(progressId) &&
+          isValidStudentProgress(incoming(), studentId) &&
+          incoming().studentId == existing().studentId &&
+          incoming().itemId == existing().itemId &&
+          incoming().itemType == existing().itemType &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/students/$(studentId)) &&
+          (
+            isAdmin() ||
+            (
+              isOwner(studentId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'track', 'termId', 'unitId', 'score', 'passed',
+                'totalQuestions', 'correctCount', 'chooseScore',
+                'essayScore', 'situationScore', 'termScore', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(studentId) && isValidId(progressId) && isAdmin();
+      }
+    }
+
+    // 3. Activation Codes
+    match /activation_codes/{codeId} {
+      allow get: if isValidId(codeId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(codeId) &&
+        isAdmin() &&
+        isValidActivationCode(incoming(), codeId) &&
+        incoming().createdBy == request.auth.uid &&
+        (
+          incoming().usedCount == 0 ||
+          (
+            incoming().usedCount == 1 &&
+            incoming().redeemedBy != '' &&
+            existsAfter(/databases/$(database)/documents/students/$(incoming().redeemedBy))
+          )
+        ) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(codeId) &&
+        isValidActivationCode(incoming(), codeId) &&
+        incoming().code == existing().code &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isVerified() &&
+            existing().active == true &&
+            existing().usedCount < existing().maxUses &&
+            incoming().usedCount == existing().usedCount + 1 &&
+            incoming().redeemedBy == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'redeemedBy', 'redeemedByName', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/students/$(request.auth.uid))
+          )
+        );
+      allow delete: if isValidId(codeId) && isAdmin();
+    }
+
+    // 4. Curriculum Items (Teacher Material Renames & Custom Content)
+    match /curriculum_items/{itemId} {
+      allow get: if isValidId(itemId) && isVerified();
+      allow list: if isVerified() && existing().track in ['arabic', 'languages'];
+      allow create: if isValidId(itemId) &&
+        isAdmin() &&
+        isValidCurriculumItem(incoming(), itemId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId) &&
+        isAdmin() &&
+        isValidCurriculumItem(incoming(), itemId) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'track', 'termId', 'unitId', 'lessonId', 'itemKind',
+          'title', 'subtitle', 'questionText', 'answerText', 'explanation',
+          'questionCategory', 'options', 'correctIndex', 'keywords',
+          'difficulty', 'updatedAt'
+        ]);
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // 5. Uploaded Materials (Teacher Dashboard File/Notes Upload & Links)
+    match /uploaded_materials/{materialId} {
+      allow get: if isValidId(materialId) && isVerified();
+      allow list: if isVerified() && existing().track in ['arabic', 'languages'];
+      allow create: if isValidId(materialId) &&
+        isAdmin() &&
+        isValidUploadedMaterial(incoming(), materialId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(materialId) &&
+        isAdmin() &&
+        isValidUploadedMaterial(incoming(), materialId) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'track', 'termId', 'unitId', 'lessonId',
+          'materialType', 'fileName', 'contentBody', 'resourceUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(materialId) && isAdmin();
+    }
+
+    // 6. App Settings (InstaPay Receiving Number 01201039497 & Fee)
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'instapay' && isVerified();
+      allow list: if false;
+      allow create, update: if isValidId(settingId) &&
+        settingId == 'instapay' &&
+        isAdmin() &&
+        isValidInstapayConfig(incoming(), settingId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 7. Student InstaPay Payment Requests
+    match /payment_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isOwner(requestId) || isAdmin());
+      allow list: if isAdmin() || (isVerified() && existing().uid == request.auth.uid);
+      allow create: if isValidId(requestId) &&
+        isOwner(requestId) &&
+        isValidPaymentRequest(incoming(), requestId) &&
+        incoming().status == 'pending' &&
+        incoming().assignedCode == '' &&
+        incoming().reviewedBy == '' &&
+        !incoming().keys().hasAny(['reviewerNote']) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isValidPaymentRequest(incoming(), requestId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            incoming().reviewedBy == request.auth.uid
+          ) ||
+          (
+            isOwner(requestId) &&
+            existing().status in ['pending', 'rejected'] &&
+            incoming().status == 'pending' &&
+            incoming().assignedCode == '' &&
+            incoming().reviewedBy == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'studentName', 'studentPhone', 'track', 'plan', 'amountEgp',
+              'senderInstaPay', 'referenceNumber', 'recipientNumber', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+  }
+}

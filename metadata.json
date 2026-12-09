@@ -1,0 +1,6 @@
+{
+  "name": "ENG Mahmoud Reda — Programming & AI",
+  "description": "Educational platform by ENG Mahmoud Reda for studying Programming and Artificial Intelligence in Arabic and Languages tracks, with interactive Q&A lessons, mastery assessments, 100-question unit banks, and teacher analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
